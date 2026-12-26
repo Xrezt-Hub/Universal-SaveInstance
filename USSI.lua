@@ -1,61 +1,40 @@
 --[[
     USSI - Universal SaveInstance
+    Single File Edition
     Version: 1.0.0
-    Language: Luau
 
-    Initial serialization engine.
+    Exports authorized project models to JSON.
 ]]
 
 local USSI = {}
 
+USSI.Name = "Universal SaveInstance"
 USSI.Version = "1.0.0"
-
-USSI.Config = {
-    Folder = "USSI",
-    ProjectsFolder = "USSI/Projects",
-    IncludeChildren = true,
-    IncludeProperties = true,
-    PrettyJSON = true
-}
 
 local HttpService = game:GetService("HttpService")
 
---------------------------------------------------
--- FILE SYSTEM
---------------------------------------------------
-
-local function createFolders()
-    if type(isfolder) ~= "function" then
-        return false, "Filesystem unavailable"
-    end
-
-    for _, folder in ipairs({
-        "USSI",
-        "USSI/Projects"
-    }) do
-        if not isfolder(folder) then
-            makefolder(folder)
-        end
-    end
-
-    return true
-end
+USSI.Config = {
+    MaxDepth = 100,
+    MaxInstances = 10000,
+    ExportFolder = "USSI"
+}
 
 --------------------------------------------------
--- VALUE SERIALIZER
+-- VALUE SERIALIZATION
 --------------------------------------------------
 
-local function serializeValue(value)
+local function encodeValue(value)
     local kind = typeof(value)
 
-    if kind == "nil" or kind == "string"
-        or kind == "number" or kind == "boolean" then
+    if kind == "string"
+        or kind == "number"
+        or kind == "boolean" then
         return value
     end
 
     if kind == "Vector2" then
         return {
-            __type = "Vector2",
+            __type = kind,
             X = value.X,
             Y = value.Y
         }
@@ -63,7 +42,7 @@ local function serializeValue(value)
 
     if kind == "Vector3" then
         return {
-            __type = "Vector3",
+            __type = kind,
             X = value.X,
             Y = value.Y,
             Z = value.Z
@@ -72,7 +51,7 @@ local function serializeValue(value)
 
     if kind == "Color3" then
         return {
-            __type = "Color3",
+            __type = kind,
             R = value.R,
             G = value.G,
             B = value.B
@@ -81,7 +60,7 @@ local function serializeValue(value)
 
     if kind == "UDim2" then
         return {
-            __type = "UDim2",
+            __type = kind,
             XScale = value.X.Scale,
             XOffset = value.X.Offset,
             YScale = value.Y.Scale,
@@ -91,14 +70,14 @@ local function serializeValue(value)
 
     if kind == "CFrame" then
         return {
-            __type = "CFrame",
+            __type = kind,
             Components = {value:GetComponents()}
         }
     end
 
     if kind == "UDim" then
         return {
-            __type = "UDim",
+            __type = kind,
             Scale = value.Scale,
             Offset = value.Offset
         }
@@ -106,9 +85,9 @@ local function serializeValue(value)
 
     if kind == "EnumItem" then
         return {
-            __type = "EnumItem",
-            EnumType = tostring(value.EnumType),
-            Name = value.Name
+            __type = kind,
+            Name = value.Name,
+            EnumType = tostring(value.EnumType)
         }
     end
 
@@ -116,7 +95,7 @@ local function serializeValue(value)
 end
 
 --------------------------------------------------
--- INSTANCE SERIALIZER
+-- INSTANCE SERIALIZATION
 --------------------------------------------------
 
 local Properties = {
@@ -141,129 +120,160 @@ local Properties = {
     "BackgroundColor3",
     "Visible",
     "Enabled",
-    "Value",
-    "MaxHealth",
-    "Health"
+    "Value"
 }
 
-local function serializeInstance(instance)
-    local output = {
-        Name = instance.Name,
+local BlockedClasses = {
+    Script = true,
+    LocalScript = true,
+    ModuleScript = true
+}
+
+local function serializeInstance(instance, state, depth)
+    if depth > USSI.Config.MaxDepth then
+        error("Maximum hierarchy depth exceeded")
+    end
+
+    state.Count += 1
+
+    if state.Count > USSI.Config.MaxInstances then
+        error("Maximum instance count exceeded")
+    end
+
+    if BlockedClasses[instance.ClassName] then
+        return nil
+    end
+
+    local result = {
         ClassName = instance.ClassName,
+        Name = instance.Name,
         Properties = {},
         Children = {}
     }
 
-    if USSI.Config.IncludeProperties then
-        for _, property in ipairs(Properties) do
-            local success, value = pcall(function()
-                return instance[property]
-            end)
+    for _, property in ipairs(Properties) do
+        local success, value = pcall(function()
+            return instance[property]
+        end)
 
-            if success then
-                local serialized = serializeValue(value)
+        if success then
+            local encoded = encodeValue(value)
 
-                if serialized ~= nil then
-                    output.Properties[property] = serialized
-                end
+            if encoded ~= nil then
+                result.Properties[property] = encoded
             end
         end
     end
 
-    if USSI.Config.IncludeChildren then
-        for _, child in ipairs(instance:GetChildren()) do
-            local success, childData = pcall(
-                serializeInstance,
-                child
-            )
+    for _, child in ipairs(instance:GetChildren()) do
+        local childData = serializeInstance(
+            child,
+            state,
+            depth + 1
+        )
 
-            if success and childData then
-                table.insert(output.Children, childData)
-            end
+        if childData then
+            table.insert(result.Children, childData)
         end
     end
 
-    return output
+    return result
 end
 
 --------------------------------------------------
--- PUBLIC SERIALIZER
+-- PUBLIC SERIALIZE API
 --------------------------------------------------
 
 function USSI.Serialize(root)
     assert(
         typeof(root) == "Instance",
-        "USSI: Expected an Instance"
+        "Expected an Instance"
     )
+
+    local state = {
+        Count = 0
+    }
 
     return {
         Format = "USSI",
         Version = USSI.Version,
-        Root = serializeInstance(root)
+        InstanceCount = 0,
+        Root = serializeInstance(root, state, 1)
     }
 end
 
 --------------------------------------------------
--- JSON EXPORT
+-- FILE EXPORT
 --------------------------------------------------
 
-function USSI.ExportJSON(root, filename)
-    if type(writefile) ~= "function" then
-        return false, "writefile unavailable"
-    end
+function USSI.Export(root, filename)
+    assert(
+        type(writefile) == "function",
+        "Filesystem write support unavailable"
+    )
 
-    local success, data = pcall(function()
-        return HttpService:JSONEncode(
-            USSI.Serialize(root)
-        )
+    assert(
+        type(filename) == "string"
+            and filename:match("^[%w_-]+$"),
+        "Invalid filename"
+    )
+
+    local success, project = pcall(function()
+        return USSI.Serialize(root)
     end)
 
     if not success then
-        return false, data
+        return false, tostring(project)
     end
 
-    local folderSuccess, folderError = pcall(createFolders)
-
-    if not folderSuccess then
-        return false, folderError
-    end
-
-    local path = USSI.Config.ProjectsFolder
-        .. "/" .. filename .. ".json"
-
-    local saved, err = pcall(function()
-        writefile(path, data)
+    local jsonSuccess, json = pcall(function()
+        return HttpService:JSONEncode(project)
     end)
 
-    return saved, saved and path or err
+    if not jsonSuccess then
+        return false, tostring(json)
+    end
+
+    local folder = USSI.Config.ExportFolder
+
+    if type(isfolder) == "function"
+        and type(makefolder) == "function" then
+
+        if not isfolder(folder) then
+            makefolder(folder)
+        end
+    end
+
+    local path = folder .. "/" .. filename .. ".json"
+
+    local saved, err = pcall(function()
+        writefile(path, json)
+    end)
+
+    if not saved then
+        return false, tostring(err)
+    end
+
+    return true, {
+        Path = path,
+        Instances = project.InstanceCount,
+        Version = USSI.Version
+    }
 end
 
 --------------------------------------------------
--- PUBLIC API
+-- INFORMATION
 --------------------------------------------------
 
-function USSI.GetVersion()
-    return USSI.Version
+function USSI.GetInfo()
+    return {
+        Name = USSI.Name,
+        Version = USSI.Version,
+        Format = "JSON"
+    }
 end
 
-function USSI.GetConfig()
-    return USSI.Config
-end
-
-function USSI.SetConfig(key, value)
-    assert(
-        USSI.Config[key] ~= nil,
-        "Unknown configuration option"
-    )
-
-    USSI.Config[key] = value
-end
-
---------------------------------------------------
--- INITIALIZATION
---------------------------------------------------
-
-print("[USSI] Universal SaveInstance loaded")
+print("[USSI] Single-file edition loaded")
 print("[USSI] Version: " .. USSI.Version)
 
 return USSI
